@@ -1,0 +1,33 @@
+name: 30m MACD Scanner
+
+on:
+  schedule:
+    - cron: '30 0-16 * * *'
+    - cron: '0 1-17 * * *'
+  workflow_dispatch:
+
+jobs:
+  run-scanner:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Restore seen signals cache
+        uses: actions/cache@v4
+        with:
+          path: seen_signals.json
+          key: macd-seen-signals-${{ github.run_id }}
+          restore-keys: |
+            macd-seen-signals-
+
+      - name: Run 30m scanner
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          CHAT_ID: ${{ secrets.CHAT_ID }}
+        run: node scan-once.js

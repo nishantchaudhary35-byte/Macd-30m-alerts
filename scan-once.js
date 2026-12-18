@@ -8,7 +8,7 @@ const START_HOUR_IST = 6;  // 6:00 AM IST
 const END_HOUR_IST = 22;   // 10:00 PM IST
 const KLINE_INTERVAL = '30m';
 const KLINE_LIMIT = 260;
-const BATCH_CONCURRENCY = 10;
+const BATCH_CONCURRENCY = 8;
 const SEEN_FILE = path.join(__dirname, 'seen_signals.json');
 
 const FAPI_ENDPOINTS = [
@@ -19,6 +19,10 @@ const FAPI_ENDPOINTS = [
 ];
 
 let activeEndpoint = FAPI_ENDPOINTS[0];
+
+function sleep(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
 
 function getIstTimeParts(date = new Date()) {
   const parts = new Intl.DateTimeFormat('en-GB', {
@@ -43,7 +47,9 @@ function isWithinAlertWindowIST(date = new Date()) {
 function loadSeen() {
   try {
     if (!fs.existsSync(SEEN_FILE)) return new Set();
-    const arr = JSON.parse(fs.readFileSync(SEEN_FILE, 'utf8'));
+    const raw = fs.readFileSync(SEEN_FILE, 'utf8').trim();
+    if (!raw) return new Set();
+    const arr = JSON.parse(raw);
     return new Set(Array.isArray(arr) ? arr : []);
   } catch (_) {
     return new Set();
@@ -58,33 +64,46 @@ function saveSeen(set) {
   }
 }
 
-async function fetchBinance(urlPath, timeoutMs = 8000) {
+async function fetchBinance(urlPath, timeoutMs = 10000, retries = 2) {
   const bases = [activeEndpoint, ...FAPI_ENDPOINTS.filter(b => b !== activeEndpoint)];
   let lastErr = null;
 
-  for (const base of bases) {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-    try {
-      const res = await fetch(`${base}${urlPath}`, { signal: ctrl.signal });
-      clearTimeout(timer);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
-      activeEndpoint = base;
-      return data;
-    } catch (err) {
-      clearTimeout(timer);
-      lastErr = err;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    for (const base of bases) {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+      try {
+        const res = await fetch(`${base}${urlPath}`, {
+          signal: ctrl.signal,
+          headers: { 'Accept': 'application/json', 'User-Agent': 'Mozilla/5.0' },
+        });
+        clearTimeout(timer);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const text = await res.text();
+        if (!text || !text.trim()) throw new Error('Empty response body');
+        const data = JSON.parse(text);
+        activeEndpoint = base;
+        return data;
+      } catch (err) {
+        clearTimeout(timer);
+        lastErr = err;
+      }
+    }
+    if (attempt < retries) {
+      await sleep(800 * (attempt + 1));
     }
   }
   throw lastErr || new Error('Binance FAPI unreachable');
 }
 
 async function getSymbols() {
-  const info = await fetchBinance('/fapi/v1/exchangeInfo', 10000);
+  const info = await fetchBinance('/fapi/v1/exchangeInfo', 12000, 3);
+  if (!info || !Array.isArray(info.symbols)) {
+    throw new Error('Invalid exchangeInfo payload');
+  }
   return Array.from(
     new Set(
-      (info.symbols || [])
+      info.symbols
         .filter(s => s.contractType === 'PERPETUAL' && s.quoteAsset === 'USDT' && s.status === 'TRADING')
         .map(s => s.symbol)
     )
@@ -94,8 +113,10 @@ async function getSymbols() {
 async function getKlines(symbol) {
   const raw = await fetchBinance(
     `/fapi/v1/klines?symbol=${encodeURIComponent(symbol)}&interval=${KLINE_INTERVAL}&limit=${KLINE_LIMIT}`,
-    8000
+    10000,
+    2
   );
+  if (!Array.isArray(raw)) return [];
   return raw.map(k => ({
     openTime: Number(k[0]),
     open: parseFloat(k[1]),
@@ -274,7 +295,7 @@ async function main() {
         } catch (_) {}
       })
     );
-    await new Promise(r => setTimeout(r, 120));
+    await sleep(150);
   }
 
   const recentCutoff = Date.now() - 2 * 60 * 60 * 1000;
@@ -297,7 +318,7 @@ async function main() {
         `🚨 CM_MacD_Ult_MTF 30m (${sig.side})\nCoin: ${sig.symbol}\nPrice: ${sig.price}\nTime (IST): ${istTime}\nPattern: ${sig.seq}`
       );
       sent += 1;
-      await new Promise(r => setTimeout(r, 250));
+      await sleep(250);
     }
   }
 

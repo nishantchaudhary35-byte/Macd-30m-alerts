@@ -78,14 +78,16 @@ async function fetchBinance(urlPath, timeoutMs = 10000, retries = 2) {
           headers: { 'Accept': 'application/json', 'User-Agent': 'Mozilla/5.0' },
         });
         clearTimeout(timer);
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const text = await res.text();
+        console.log(`[DEBUG] ${base}${urlPath} -> HTTP ${res.status}, len=${text.length}, body=${JSON.stringify(text.slice(0, 150))}`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
         if (!text || !text.trim()) throw new Error('Empty response body');
         const data = JSON.parse(text);
         activeEndpoint = base;
         return data;
       } catch (err) {
         clearTimeout(timer);
+        console.log(`[DEBUG ERR] ${base}${urlPath} -> ${err.message}`);
         lastErr = err;
       }
     }
@@ -97,7 +99,7 @@ async function fetchBinance(urlPath, timeoutMs = 10000, retries = 2) {
 }
 
 async function getSymbols() {
-  const info = await fetchBinance('/fapi/v1/exchangeInfo', 12000, 3);
+  const info = await fetchBinance('/fapi/v1/exchangeInfo', 12000, 2);
   if (!info || !Array.isArray(info.symbols)) {
     throw new Error('Invalid exchangeInfo payload');
   }
